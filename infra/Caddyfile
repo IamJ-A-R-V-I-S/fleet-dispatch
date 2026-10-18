@@ -1,0 +1,15 @@
+{$API_DOMAIN} {
+    encode zstd gzip
+
+    @feed_stream path /v1/feeds/stream
+    handle @feed_stream {
+        reverse_proxy api:8080 {
+            # Avoid buffering Server-Sent Events. Send app-level heartbeats as well.
+            flush_interval -1
+        }
+    }
+
+    handle {
+        reverse_proxy api:8080
+    }
+}

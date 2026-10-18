@@ -1,0 +1,110 @@
+# TEMPLATE ONLY. Review secrets, image names, resource limits and migrations before use.
+# Run from the repository root, e.g. docker compose --env-file .env.production -f infra/compose.production.example.yaml config
+name: fleet-dispatch
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?Set API_DOMAIN in the production environment}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    logging: *default-logging
+
+  api:
+    image: ${API_IMAGE:?Set API_IMAGE to a versioned image}
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [edge, data]
+    mem_limit: 1g
+    logging: *default-logging
+    # No published host port. Caddy reaches the API over the Docker edge network.
+
+  worker:
+    image: ${API_IMAGE:?Set API_IMAGE to a versioned image}
+    restart: unless-stopped
+    command: ["arq", "app.worker.WorkerSettings"]
+    environment:
+      APP_ENV: production
+      REDIS_URL: redis://redis:6379/0
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      MSG91_AUTH_KEY: ${MSG91_AUTH_KEY:-}
+      R2_ENDPOINT_URL: ${R2_ENDPOINT_URL:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks: [data, egress]
+    mem_limit: 512m
+    logging: *default-logging
+    # Egress network is not published; worker must call external notification/storage APIs.
+
+  db:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fleet}
+      POSTGRES_USER: ${POSTGRES_USER:?Set a DB bootstrap user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    command: ["postgres", "-c", "shared_buffers=1GB", "-c", "effective_cache_size=4GB", "-c", "max_connections=60", "-c", "wal_compression=on", "-c", "max_wal_size=2GB"]
+    shm_size: 256mb
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-fleet}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [data]
+    mem_limit: 3g
+    logging: *default-logging
+    # No `ports:`. Create a least-privilege application role before production traffic.
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [data]
+    mem_limit: 512m
+    logging: *default-logging
+    # No `ports:`. Redis backs the job queue; monitor memory and backlog.
+
+networks:
+  edge: {}
+  data:
+    internal: true
+  egress: {}
+
+volumes:
+  pg_data:
+  redis_data:
+  caddy_data:
+  caddy_config:

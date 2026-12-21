@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from app.api.v1 import auth
+from app.api.v1 import auth, dispatch
 from app.core.config import settings
 from app.core.db import check_db, dispose_db
 from app.core.redis import check_redis, close_redis
@@ -23,6 +23,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(auth.router, prefix=settings.api_prefix)
+app.include_router(dispatch.router, prefix=settings.api_prefix)
 
 
 @app.get("/healthz", tags=["health"])

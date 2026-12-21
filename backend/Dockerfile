@@ -9,6 +9,8 @@ WORKDIR /app
 RUN useradd --system --create-home --uid 10001 appuser
 COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY backend/alembic.ini /app/alembic.ini
+COPY backend/alembic /app/alembic
 COPY backend/app /app/app
 
 USER appuser

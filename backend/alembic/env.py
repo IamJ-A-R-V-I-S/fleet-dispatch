@@ -19,6 +19,21 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# Extension-managed tables that Alembic must never touch.
+_IGNORED_TABLES = {"spatial_ref_sys"}
+_IGNORED_SCHEMAS = {"tiger", "tiger_data", "topology"}
+
+
+def include_object(obj, name, type_, reflected, compare_to) -> bool:
+    if type_ == "table":
+        if getattr(obj, "schema", None) in _IGNORED_SCHEMAS:
+            return False
+        if reflected and name in _IGNORED_TABLES:
+            return False
+        if reflected and name not in target_metadata.tables:
+            return False
+    return True
+
 
 def run_migrations_offline() -> None:
     context.configure(
@@ -27,6 +42,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -37,6 +53,7 @@ def do_run_migrations(connection: Connection) -> None:
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()

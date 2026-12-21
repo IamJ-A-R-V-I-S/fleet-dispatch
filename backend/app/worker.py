@@ -1,7 +1,8 @@
-"""ARQ worker skeleton. Add real, idempotent jobs here; do not put business truth in Redis."""
+"""ARQ worker entry point. Add real, idempotent jobs here; keep business truth in Postgres."""
 
 from typing import ClassVar
 
+from app.core.config import settings
 from arq.connections import RedisSettings
 
 
@@ -12,4 +13,4 @@ async def scaffold_job(ctx: dict) -> str:
 
 class WorkerSettings:
     functions: ClassVar[list] = [scaffold_job]
-    redis_settings = RedisSettings(host="redis", port=6379, database=0)
+    redis_settings = RedisSettings.from_dsn(settings.redis_url)

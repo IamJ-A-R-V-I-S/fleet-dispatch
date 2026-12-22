@@ -46,6 +46,27 @@ def verify_otp_hash(phone: str, code: str, expected_hash: str) -> bool:
     return hmac.compare_digest(computed, expected_hash)
 
 
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+    return f"scrypt${salt.hex()}${derived.hex()}"
+
+
+def verify_password(password: str, stored_hash: str | None) -> bool:
+    if not stored_hash:
+        return False
+    parts = stored_hash.split("$")
+    if len(parts) != 3 or parts[0] != "scrypt":
+        return False
+    try:
+        salt = bytes.fromhex(parts[1])
+        expected = bytes.fromhex(parts[2])
+    except ValueError:
+        return False
+    computed = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+    return hmac.compare_digest(computed, expected)
+
+
 def _sign_hs256(signing_input: str) -> str:
     sig = hmac.new(
         settings.jwt_signing_key.encode(),

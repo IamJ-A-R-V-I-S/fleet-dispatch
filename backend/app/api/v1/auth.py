@@ -11,7 +11,9 @@ from app.core.security import (
     decode_token,
     generate_otp_code,
     hash_otp,
+    hash_password,
     verify_otp_hash,
+    verify_password,
 )
 from app.models.entities import OtpSession, User
 from app.models.enums import UserRole
@@ -20,6 +22,8 @@ from app.schemas.auth import (
     OtpRequestIn,
     OtpRequestOut,
     OtpVerifyIn,
+    PasswordLoginIn,
+    PasswordSignupIn,
     RefreshIn,
     TokenPairOut,
     UserOut,
@@ -124,6 +128,54 @@ async def verify_otp(
 
     await db.commit()
     await db.refresh(user)
+    return _issue_pair(user)
+
+
+@router.post("/signup", response_model=TokenPairOut, status_code=status.HTTP_201_CREATED)
+async def signup_with_password(
+    body: PasswordSignupIn,
+    db: DbDep,
+) -> TokenPairOut:
+    if body.role == UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin accounts cannot self-register",
+        )
+    existing = await db.execute(select(User).where(User.phone == body.phone))
+    if existing.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Phone number already registered",
+        )
+    user = User(
+        phone=body.phone,
+        full_name=body.full_name.strip(),
+        role=body.role,
+        password_hash=hash_password(body.password),
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return _issue_pair(user)
+
+
+@router.post("/login", response_model=TokenPairOut)
+async def login_with_password(
+    body: PasswordLoginIn,
+    db: DbDep,
+) -> TokenPairOut:
+    result = await db.execute(select(User).where(User.phone == body.phone))
+    user = result.scalar_one_or_none()
+    if user is None or not verify_password(body.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid phone number or password",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive",
+        )
     return _issue_pair(user)
 
 

@@ -13,7 +13,9 @@ from app.core.security import (
     decode_token,
     generate_otp_code,
     hash_otp,
+    hash_password,
     verify_otp_hash,
+    verify_password,
 )
 from app.models.entities import OtpSession, User
 from app.models.enums import UserRole
@@ -232,3 +234,86 @@ def test_fcm_token_updates_user() -> None:
 
     assert res.status_code == 200
     assert user.fcm_token == "fcm_token_sample_123456"
+
+
+def test_password_hash_and_verify() -> None:
+    hashed = hash_password("StrongPass123!")
+    assert hashed.startswith("scrypt$")
+    assert "StrongPass123!" not in hashed
+    assert verify_password("StrongPass123!", hashed) is True
+    assert verify_password("WrongPass!", hashed) is False
+    assert verify_password("anything", None) is False
+
+
+def test_signup_with_password_creates_user_and_tokens() -> None:
+    added = []
+
+    async def _refresh(obj):
+        obj.id = uuid4()
+
+    fake_db = SimpleNamespace(
+        execute=AsyncMock(return_value=_FakeResult(None)),
+        add=added.append,
+        commit=AsyncMock(),
+        refresh=AsyncMock(side_effect=_refresh),
+    )
+    main_module.app.dependency_overrides[get_db] = lambda: fake_db
+    try:
+        res = TestClient(main_module.app).post(
+            "/v1/auth/signup",
+            json={
+                "phone": "+919876500001",
+                "password": "MyPassword99",
+                "role": "driver",
+                "full_name": "Arjun",
+            },
+        )
+    finally:
+        main_module.app.dependency_overrides.clear()
+
+    assert res.status_code == 201
+    assert len(added) == 1
+    assert verify_password("MyPassword99", added[0].password_hash) is True
+    assert res.json()["role"] == "driver"
+
+
+def test_signup_rejects_admin_and_duplicate_phone() -> None:
+    existing = _make_user(role=UserRole.SHIPPER)
+    fake_db = SimpleNamespace(execute=AsyncMock(return_value=_FakeResult(existing)))
+    main_module.app.dependency_overrides[get_db] = lambda: fake_db
+    try:
+        admin_res = TestClient(main_module.app).post(
+            "/v1/auth/signup",
+            json={"phone": "+919876500002", "password": "MyPassword99", "role": "admin"},
+        )
+        assert admin_res.status_code == 403
+
+        dup_res = TestClient(main_module.app).post(
+            "/v1/auth/signup",
+            json={"phone": "+919876543210", "password": "MyPassword99", "role": "shipper"},
+        )
+        assert dup_res.status_code == 409
+    finally:
+        main_module.app.dependency_overrides.clear()
+
+
+def test_login_with_password_success_and_failure() -> None:
+    user = _make_user(role=UserRole.SHIPPER)
+    user.password_hash = hash_password("SecretPass123")
+    fake_db = SimpleNamespace(execute=AsyncMock(return_value=_FakeResult(user)))
+    main_module.app.dependency_overrides[get_db] = lambda: fake_db
+    try:
+        ok = TestClient(main_module.app).post(
+            "/v1/auth/login",
+            json={"phone": "+919876543210", "password": "SecretPass123"},
+        )
+        assert ok.status_code == 200
+        assert decode_token(ok.json()["access_token"], "access")["sub"] == str(user.id)
+
+        bad = TestClient(main_module.app).post(
+            "/v1/auth/login",
+            json={"phone": "+919876543210", "password": "WrongPassword"},
+        )
+        assert bad.status_code == 401
+    finally:
+        main_module.app.dependency_overrides.clear()

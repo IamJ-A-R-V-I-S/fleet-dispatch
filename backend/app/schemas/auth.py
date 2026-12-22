@@ -62,6 +62,28 @@ class RefreshIn(BaseModel):
     refresh_token: str = Field(min_length=10)
 
 
+class PasswordSignupIn(BaseModel):
+    phone: str
+    password: str = Field(min_length=8, max_length=128)
+    role: UserRole = UserRole.SHIPPER
+    full_name: str = Field(default="", max_length=120)
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        return _normalize_phone(value)
+
+
+class PasswordLoginIn(BaseModel):
+    phone: str
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        return _normalize_phone(value)
+
+
 class FcmTokenIn(BaseModel):
     fcm_token: str = Field(min_length=10, max_length=255)
 

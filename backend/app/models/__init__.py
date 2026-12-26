@@ -1,7 +1,10 @@
 from app.models.entities import (
     AuditEvent,
     GpsPing,
+    GstRule,
+    GstSyncLog,
     IdempotencyKey,
+    LaneMultiplier,
     LoadRequirement,
     Offer,
     OtpSession,
@@ -12,11 +15,14 @@ from app.models.entities import (
     User,
 )
 from app.models.enums import (
+    CargoCategory,
+    GstMechanism,
     LoadStatus,
     OfferStatus,
     PaymentMethod,
     PaymentStatus,
     SettlementStatus,
+    TerrainType,
     TripStatus,
     TruckStatus,
     UserRole,
@@ -24,8 +30,13 @@ from app.models.enums import (
 
 __all__ = [
     "AuditEvent",
+    "CargoCategory",
     "GpsPing",
+    "GstMechanism",
+    "GstRule",
+    "GstSyncLog",
     "IdempotencyKey",
+    "LaneMultiplier",
     "LoadRequirement",
     "LoadStatus",
     "Offer",
@@ -36,6 +47,7 @@ __all__ = [
     "PaymentStatus",
     "RateCard",
     "SettlementStatus",
+    "TerrainType",
     "Trip",
     "TripStatus",
     "Truck",

@@ -1,17 +1,22 @@
 """ARQ worker entry point. Business truth stays in Postgres; jobs are idempotent."""
 
+import asyncio
+import hashlib
+import urllib.request
 from datetime import UTC, datetime
 from typing import ClassVar
 
 from app.core.audit import record_audit_event
 from app.core.config import settings
 from app.core.db import get_session_factory
-from app.models.entities import LoadRequirement, Offer
+from app.models.entities import GstSyncLog, LoadRequirement, Offer
 from app.models.enums import LoadStatus, OfferStatus
 from arq import cron
 from arq.connections import RedisSettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+CBIC_NOTIFICATIONS_URL = "https://taxinformation.cbic.gov.in/"
 
 
 async def expire_stale_offers_in_session(
@@ -79,12 +84,66 @@ async def expire_pending_offers(ctx: dict) -> dict[str, int]:
         return await expire_stale_offers_in_session(db)
 
 
+def _fetch_cbic_hash(url: str = CBIC_NOTIFICATIONS_URL) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "fleet-dispatch-gst-watcher/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        body = resp.read()
+    return hashlib.sha256(body).hexdigest()
+
+
+async def check_cbic_gst_in_session(
+    db: AsyncSession,
+    *,
+    content_hash: str,
+    source_url: str = CBIC_NOTIFICATIONS_URL,
+    latest_notification: str = "",
+) -> dict[str, bool | str]:
+    prev_result = await db.execute(
+        select(GstSyncLog.content_hash)
+        .where(GstSyncLog.source_url == source_url)
+        .order_by(GstSyncLog.checked_at.desc())
+        .limit(1)
+    )
+    prev_hash = prev_result.scalar_one_or_none()
+    has_new = prev_hash is not None and prev_hash != content_hash
+
+    log_entry = GstSyncLog(
+        source_url=source_url,
+        latest_notification=latest_notification,
+        content_hash=content_hash,
+        has_new_update=has_new,
+    )
+    db.add(log_entry)
+    await db.flush()
+    if has_new:
+        record_audit_event(
+            db,
+            actor_id=None,
+            entity_type="gst_sync_log",
+            entity_id=log_entry.id,
+            action="gst.cbic_update_detected",
+            payload={"source_url": source_url, "content_hash": content_hash},
+        )
+    await db.commit()
+    return {"has_new_update": has_new, "content_hash": content_hash}
+
+
+async def check_cbic_gst_updates(ctx: dict) -> dict[str, bool | str]:
+    """Daily watcher: records CBIC page hash in gst_sync_logs for admin review."""
+    content_hash = await asyncio.to_thread(_fetch_cbic_hash)
+    async with get_session_factory()() as db:
+        return await check_cbic_gst_in_session(db, content_hash=content_hash)
+
+
 async def scaffold_job(ctx: dict) -> str:
     """Placeholder job proving the worker entry point; safe to remove later."""
     return "worker-ready"
 
 
 class WorkerSettings:
-    functions: ClassVar[list] = [scaffold_job, expire_pending_offers]
-    cron_jobs: ClassVar[list] = [cron(expire_pending_offers, second=0)]
+    functions: ClassVar[list] = [scaffold_job, expire_pending_offers, check_cbic_gst_updates]
+    cron_jobs: ClassVar[list] = [
+        cron(expire_pending_offers, second=0),
+        cron(check_cbic_gst_updates, hour=3, minute=0, second=0),
+    ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)

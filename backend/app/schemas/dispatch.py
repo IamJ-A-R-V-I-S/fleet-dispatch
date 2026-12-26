@@ -4,9 +4,12 @@ from typing import Any
 from uuid import UUID
 
 from app.models.enums import (
+    CargoCategory,
+    GstMechanism,
     LoadStatus,
     OfferStatus,
     SettlementStatus,
+    TerrainType,
     TripStatus,
     TruckStatus,
 )
@@ -39,6 +42,12 @@ class RateCardCreateIn(BaseModel):
     base_fare_inr: Decimal = Field(ge=0)
     per_km_inr: Decimal = Field(ge=0)
     loading_charge_inr: Decimal = Field(default=Decimal("0.00"), ge=0)
+    mileage_km_per_l: Decimal = Field(default=Decimal("4.00"), gt=0)
+    diesel_price_inr: Decimal = Field(default=Decimal("90.00"), ge=0)
+    toll_per_km_inr: Decimal = Field(default=Decimal("2.50"), ge=0)
+    driver_bata_per_day_inr: Decimal = Field(default=Decimal("500.00"), ge=0)
+    fixed_cost_per_trip_inr: Decimal = Field(default=Decimal("1500.00"), ge=0)
+    platform_fee_inr: Decimal = Field(default=Decimal("0.00"), ge=0)
     effective_from: datetime
 
 
@@ -51,6 +60,26 @@ class RateCardOut(BaseModel):
     base_fare_inr: Decimal
     per_km_inr: Decimal
     loading_charge_inr: Decimal
+    mileage_km_per_l: Decimal
+    diesel_price_inr: Decimal
+    toll_per_km_inr: Decimal
+    driver_bata_per_day_inr: Decimal
+    fixed_cost_per_trip_inr: Decimal
+    platform_fee_inr: Decimal
+    effective_from: datetime
+    is_active: bool
+
+
+class GstRuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    cargo_category: CargoCategory
+    sac_code: str
+    is_exempt: bool
+    gst_rate_percent: Decimal
+    charge_mechanism: GstMechanism
+    notification_ref: str
     effective_from: datetime
     is_active: bool
 
@@ -65,6 +94,10 @@ class LoadCreateIn(BaseModel):
     distance_km: Decimal = Field(gt=0)
     vehicle_type: str = Field(min_length=2, max_length=48)
     cargo_description: str = Field(min_length=2, max_length=255)
+    cargo_category: CargoCategory = CargoCategory.GENERAL
+    terrain_type: TerrainType = TerrainType.HIGHWAY
+    origin_zone: str = Field(default="", max_length=64)
+    dest_zone: str = Field(default="", max_length=64)
     weight_tons: Decimal = Field(gt=0)
     scheduled_pickup_at: datetime
 
@@ -83,6 +116,10 @@ class LoadOut(BaseModel):
     distance_km: Decimal
     vehicle_type: str
     cargo_description: str
+    cargo_category: CargoCategory = CargoCategory.GENERAL
+    terrain_type: TerrainType = TerrainType.HIGHWAY
+    origin_zone: str = ""
+    dest_zone: str = ""
     weight_tons: Decimal
     scheduled_pickup_at: datetime
     status: LoadStatus
@@ -93,6 +130,7 @@ class OfferCreateIn(BaseModel):
     truck_id: UUID
     driver_id: UUID
     ttl_seconds: int = Field(default=300, ge=30, le=86400)
+    gst_mechanism: GstMechanism | None = None
 
 
 class OfferOut(BaseModel):

@@ -59,3 +59,24 @@ class PaymentStatus(StrEnum):
     CONFIRMED = "confirmed"
     FAILED = "failed"
     DISPUTED = "disputed"
+
+
+class CargoCategory(StrEnum):
+    GENERAL = "general"
+    AGRI_PRODUCE = "agri_produce"
+    MILK_SALT_GRAINS = "milk_salt_grains"
+    ORGANIC_MANURE = "organic_manure"
+    NEWSPAPERS = "newspapers"
+    RELIEF_DEFENSE = "relief_defense"
+
+
+class TerrainType(StrEnum):
+    HIGHWAY = "highway"
+    MIXED = "mixed"
+    GHAT_HILL = "ghat_hill"
+
+
+class GstMechanism(StrEnum):
+    EXEMPT = "exempt"
+    RCM = "rcm"
+    FCM = "fcm"

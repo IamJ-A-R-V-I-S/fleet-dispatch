@@ -10,7 +10,9 @@ from app.core.db import get_db
 from app.core.idempotency import compute_request_hash
 from app.core.pricing import calculate_quote
 from app.models.entities import (
+    GstRule,
     IdempotencyKey,
+    LaneMultiplier,
     LoadRequirement,
     Offer,
     RateCard,
@@ -18,9 +20,12 @@ from app.models.entities import (
     User,
 )
 from app.models.enums import (
+    CargoCategory,
+    GstMechanism,
     LoadStatus,
     OfferStatus,
     SettlementStatus,
+    TerrainType,
     TripStatus,
     UserRole,
 )
@@ -48,6 +53,12 @@ def _rate_card() -> RateCard:
         base_fare_inr=Decimal("2500.00"),
         per_km_inr=Decimal("42.50"),
         loading_charge_inr=Decimal("800.00"),
+        mileage_km_per_l=Decimal("4.00"),
+        diesel_price_inr=Decimal("90.00"),
+        toll_per_km_inr=Decimal("2.50"),
+        driver_bata_per_day_inr=Decimal("500.00"),
+        fixed_cost_per_trip_inr=Decimal("1500.00"),
+        platform_fee_inr=Decimal("200.00"),
         effective_from=datetime.now(UTC),
         is_active=True,
     )
@@ -69,14 +80,67 @@ def _trip(shipper_id, driver_id, status: TripStatus = TripStatus.CONFIRMED) -> T
     )
 
 
-def test_calculate_quote_math_and_snapshot() -> None:
+def test_calculate_quote_math_and_gst_mechanisms() -> None:
     rc = _rate_card()
-    total, breakdown = calculate_quote(rc, Decimal("100.5"))
-    # 2500 + (100.5 * 42.50 = 4271.25) + 800 = 7571.25
-    assert total == Decimal("7571.25")
-    assert breakdown["rate_card_version"] == "v1"
-    assert breakdown["total_inr"] == "7571.25"
-    assert breakdown["currency"] == "INR"
+    lane = LaneMultiplier(
+        id=uuid4(),
+        origin_zone="kolkata",
+        dest_zone="siliguri",
+        terrain_type=TerrainType.GHAT_HILL,
+        backhaul_multiplier=Decimal("1.20"),
+        terrain_factor=Decimal("1.10"),
+        estimated_tolls_inr=Decimal("1000.00"),
+        is_active=True,
+    )
+    # distance=200 -> fuel=(200/4)*90=4500, tolls=1000, bata=1*500=500, fixed=1500 -> core=7500
+    # adjusted = 7500 * 1.20 * 1.10 = 9900; pre_tax = 9900 + 800 + 200 = 10900
+    fcm_rule = GstRule(
+        id=uuid4(),
+        cargo_category=CargoCategory.GENERAL,
+        sac_code="996511",
+        is_exempt=False,
+        gst_rate_percent=Decimal("18.00"),
+        charge_mechanism=GstMechanism.FCM,
+        notification_ref="11/2017-CT(R)",
+        effective_from=datetime.now(UTC),
+        is_active=True,
+    )
+    total_fcm, bd_fcm = calculate_quote(rc, Decimal(200), lane=lane, gst_rule=fcm_rule)
+    assert bd_fcm["pre_tax_total_inr"] == "10900.00"
+    assert bd_fcm["gst_amount_inr"] == "1962.00"
+    assert total_fcm == Decimal("12862.00")
+
+    rcm_rule = GstRule(
+        id=uuid4(),
+        cargo_category=CargoCategory.GENERAL,
+        sac_code="996511",
+        is_exempt=False,
+        gst_rate_percent=Decimal("5.00"),
+        charge_mechanism=GstMechanism.RCM,
+        notification_ref="12/2017-CT(R)",
+        effective_from=datetime.now(UTC),
+        is_active=True,
+    )
+    total_rcm, bd_rcm = calculate_quote(rc, Decimal(200), lane=lane, gst_rule=rcm_rule)
+    assert total_rcm == Decimal("10900.00")
+    assert bd_rcm["gst_amount_inr"] == "0.00"
+    assert bd_rcm["rcm_shipper_tax_inr"] == "545.00"
+
+    exempt_rule = GstRule(
+        id=uuid4(),
+        cargo_category=CargoCategory.AGRI_PRODUCE,
+        sac_code="996511",
+        is_exempt=True,
+        gst_rate_percent=Decimal("0.00"),
+        charge_mechanism=GstMechanism.EXEMPT,
+        notification_ref="12/2017-CT(R) Sl.21(a)",
+        effective_from=datetime.now(UTC),
+        is_active=True,
+    )
+    total_ex, bd_ex = calculate_quote(rc, Decimal(200), lane=lane, gst_rule=exempt_rule)
+    assert total_ex == Decimal("10900.00")
+    assert bd_ex["gst_amount_inr"] == "0.00"
+    assert bd_ex["rcm_shipper_tax_inr"] == "0.00"
 
 
 def test_create_load_replays_cached_idempotent_response() -> None:
@@ -103,6 +167,10 @@ def test_create_load_replays_cached_idempotent_response() -> None:
             "drop_lat": "23.5204",
             "drop_lng": "87.3119",
             "distance_km": "170.0",
+            "cargo_category": "general",
+            "terrain_type": "highway",
+            "origin_zone": "",
+            "dest_zone": "",
             "weight_tons": "12.5",
         }
     )

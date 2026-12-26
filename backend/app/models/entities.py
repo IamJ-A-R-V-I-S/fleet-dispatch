@@ -11,11 +11,14 @@ from uuid import UUID, uuid4
 
 from app.core.db import Base
 from app.models.enums import (
+    CargoCategory,
+    GstMechanism,
     LoadStatus,
     OfferStatus,
     PaymentMethod,
     PaymentStatus,
     SettlementStatus,
+    TerrainType,
     TripStatus,
     TruckStatus,
     UserRole,
@@ -110,6 +113,24 @@ class RateCard(TimestampMixin, Base):
     loading_charge_inr: Mapped[Decimal] = mapped_column(
         Numeric(12, 2), default=Decimal("0.00"), nullable=False
     )
+    mileage_km_per_l: Mapped[Decimal] = mapped_column(
+        Numeric(6, 2), default=Decimal("4.00"), nullable=False
+    )
+    diesel_price_inr: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), default=Decimal("90.00"), nullable=False
+    )
+    toll_per_km_inr: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), default=Decimal("2.50"), nullable=False
+    )
+    driver_bata_per_day_inr: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal("500.00"), nullable=False
+    )
+    fixed_cost_per_trip_inr: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("1500.00"), nullable=False
+    )
+    platform_fee_inr: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal("0.00"), nullable=False
+    )
     effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
@@ -134,6 +155,18 @@ class LoadRequirement(TimestampMixin, Base):
     distance_km: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
     vehicle_type: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
     cargo_description: Mapped[str] = mapped_column(String(255), nullable=False)
+    cargo_category: Mapped[CargoCategory] = mapped_column(
+        Enum(CargoCategory, name="cargo_category"),
+        default=CargoCategory.GENERAL,
+        nullable=False,
+    )
+    terrain_type: Mapped[TerrainType] = mapped_column(
+        Enum(TerrainType, name="terrain_type"),
+        default=TerrainType.HIGHWAY,
+        nullable=False,
+    )
+    origin_zone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    dest_zone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     weight_tons: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False)
     scheduled_pickup_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[LoadStatus] = mapped_column(
@@ -296,3 +329,71 @@ class AuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, index=True, nullable=False
     )
+
+
+class LaneMultiplier(TimestampMixin, Base):
+    __tablename__ = "lane_multipliers"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    origin_zone: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    dest_zone: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    terrain_type: Mapped[TerrainType] = mapped_column(
+        Enum(TerrainType, name="terrain_type"),
+        default=TerrainType.HIGHWAY,
+        nullable=False,
+    )
+    backhaul_multiplier: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), default=Decimal("1.00"), nullable=False
+    )
+    terrain_factor: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), default=Decimal("1.00"), nullable=False
+    )
+    estimated_tolls_inr: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("origin_zone", "dest_zone", "terrain_type", name="lane_zone_terrain"),
+        CheckConstraint("backhaul_multiplier > 0", name="backhaul_positive"),
+        CheckConstraint("terrain_factor > 0", name="terrain_positive"),
+    )
+
+
+class GstRule(TimestampMixin, Base):
+    __tablename__ = "gst_rules"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    cargo_category: Mapped[CargoCategory] = mapped_column(
+        Enum(CargoCategory, name="cargo_category"), index=True, nullable=False
+    )
+    sac_code: Mapped[str] = mapped_column(String(16), default="996511", nullable=False)
+    is_exempt: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    gst_rate_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    charge_mechanism: Mapped[GstMechanism] = mapped_column(
+        Enum(GstMechanism, name="gst_mechanism"), nullable=False
+    )
+    notification_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "cargo_category",
+            "charge_mechanism",
+            "effective_from",
+            name="gst_category_mech_effective",
+        ),
+        CheckConstraint("gst_rate_percent >= 0", name="gst_rate_non_negative"),
+    )
+
+
+class GstSyncLog(Base):
+    __tablename__ = "gst_sync_logs"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    source_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, index=True, nullable=False
+    )
+    latest_notification: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    has_new_update: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

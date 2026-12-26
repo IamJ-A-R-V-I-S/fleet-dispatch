@@ -18,8 +18,18 @@ from app.core.idempotency import (
     save_idempotent_response,
 )
 from app.core.pricing import calculate_quote
-from app.models.entities import LoadRequirement, Offer, RateCard, Trip, Truck, User
+from app.models.entities import (
+    GstRule,
+    LaneMultiplier,
+    LoadRequirement,
+    Offer,
+    RateCard,
+    Trip,
+    Truck,
+    User,
+)
 from app.models.enums import (
+    GstMechanism,
     LoadStatus,
     OfferStatus,
     SettlementStatus,
@@ -27,6 +37,7 @@ from app.models.enums import (
     UserRole,
 )
 from app.schemas.dispatch import (
+    GstRuleOut,
     LoadCreateIn,
     LoadOut,
     OfferCreateIn,
@@ -177,6 +188,12 @@ async def create_rate_card(
         base_fare_inr=body.base_fare_inr,
         per_km_inr=body.per_km_inr,
         loading_charge_inr=body.loading_charge_inr,
+        mileage_km_per_l=body.mileage_km_per_l,
+        diesel_price_inr=body.diesel_price_inr,
+        toll_per_km_inr=body.toll_per_km_inr,
+        driver_bata_per_day_inr=body.driver_bata_per_day_inr,
+        fixed_cost_per_trip_inr=body.fixed_cost_per_trip_inr,
+        platform_fee_inr=body.platform_fee_inr,
         effective_from=body.effective_from,
     )
     db.add(rate_card)
@@ -222,6 +239,16 @@ async def list_rate_cards(_: CurrentUserDep, db: DbDep) -> list[RateCard]:
     return list(result.scalars().all())
 
 
+@router.get("/gst-rules", response_model=list[GstRuleOut])
+async def list_gst_rules(_: CurrentUserDep, db: DbDep) -> list[GstRule]:
+    result = await db.execute(
+        select(GstRule)
+        .where(GstRule.is_active.is_(True))
+        .order_by(GstRule.cargo_category, GstRule.charge_mechanism)
+    )
+    return list(result.scalars().all())
+
+
 @router.post("/loads", response_model=LoadOut, status_code=status.HTTP_201_CREATED)
 async def create_load(
     body: LoadCreateIn,
@@ -248,6 +275,10 @@ async def create_load(
         distance_km=body.distance_km,
         vehicle_type=body.vehicle_type.strip().lower(),
         cargo_description=body.cargo_description.strip(),
+        cargo_category=body.cargo_category,
+        terrain_type=body.terrain_type,
+        origin_zone=body.origin_zone.strip().lower(),
+        dest_zone=body.dest_zone.strip().lower(),
         weight_tons=body.weight_tons,
         scheduled_pickup_at=body.scheduled_pickup_at,
         status=LoadStatus.OPEN,
@@ -284,6 +315,19 @@ async def list_loads(current_user: CurrentUserDep, db: DbDep) -> list[LoadRequir
         stmt = stmt.where(LoadRequirement.shipper_id == current_user.id)
     elif current_user.role == UserRole.DRIVER:
         stmt = stmt.where(LoadRequirement.status.in_([LoadStatus.OPEN, LoadStatus.OFFERED]))
+    result = await db.execute(stmt)
+    return list(result.scalars().all())
+
+
+@router.get("/offers", response_model=list[OfferOut])
+async def list_offers(current_user: CurrentUserDep, db: DbDep) -> list[Offer]:
+    stmt = select(Offer).order_by(Offer.created_at.desc())
+    if current_user.role == UserRole.DRIVER:
+        stmt = stmt.where(Offer.driver_id == current_user.id)
+    elif current_user.role == UserRole.SHIPPER:
+        stmt = stmt.join(LoadRequirement, Offer.load_id == LoadRequirement.id).where(
+            LoadRequirement.shipper_id == current_user.id
+        )
     result = await db.execute(stmt)
     return list(result.scalars().all())
 
@@ -327,7 +371,41 @@ async def create_offer(
             detail=f"No active rate card for vehicle type '{load.vehicle_type}'",
         )
 
-    quoted_amount, breakdown = calculate_quote(rate_card, load.distance_km)
+    lane: LaneMultiplier | None = None
+    if load.origin_zone and load.dest_zone:
+        lane_result = await db.execute(
+            select(LaneMultiplier)
+            .where(
+                LaneMultiplier.origin_zone == load.origin_zone,
+                LaneMultiplier.dest_zone == load.dest_zone,
+                LaneMultiplier.terrain_type == load.terrain_type,
+                LaneMultiplier.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        lane = lane_result.scalar_one_or_none()
+
+    gst_stmt = select(GstRule).where(
+        GstRule.cargo_category == load.cargo_category,
+        GstRule.is_active.is_(True),
+    )
+    if body.gst_mechanism is not None:
+        gst_stmt = gst_stmt.where(GstRule.charge_mechanism == body.gst_mechanism)
+    else:
+        # Default to EXEMPT or RCM when mechanism isn't specified (never overcharges).
+        gst_stmt = gst_stmt.where(
+            GstRule.charge_mechanism.in_([GstMechanism.EXEMPT, GstMechanism.RCM])
+        )
+    gst_result = await db.execute(gst_stmt.order_by(GstRule.effective_from.desc()).limit(1))
+    gst_rule = gst_result.scalar_one_or_none()
+
+    quoted_amount, breakdown = calculate_quote(
+        rate_card,
+        load.distance_km,
+        lane=lane,
+        gst_rule=gst_rule,
+        terrain_type=load.terrain_type,
+    )
     now = datetime.now(UTC)
     offer = Offer(
         load_id=load.id,

@@ -16,7 +16,11 @@ from app.models.enums import (
     TripStatus,
     UserRole,
 )
-from app.worker import WorkerSettings, expire_stale_offers_in_session
+from app.worker import (
+    WorkerSettings,
+    check_cbic_gst_in_session,
+    expire_stale_offers_in_session,
+)
 from fastapi.testclient import TestClient
 
 
@@ -104,7 +108,21 @@ async def test_expire_stale_offers_reopens_load_when_none_remain() -> None:
     assert offer.status == OfferStatus.EXPIRED
     assert load.status == LoadStatus.OPEN
     assert len(added) == 2  # offer.expired + load.reopened_after_offer_expiry
-    assert len(WorkerSettings.cron_jobs) == 1
+    assert len(WorkerSettings.cron_jobs) == 2
+
+
+@pytest.mark.asyncio
+async def test_cbic_gst_watcher_logs_hash_change_without_mutating_rules() -> None:
+    added = []
+    fake_db = SimpleNamespace(
+        execute=AsyncMock(return_value=_FakeResult(scalar="oldhash")),
+        add=added.append,
+        flush=AsyncMock(),
+        commit=AsyncMock(),
+    )
+    res = await check_cbic_gst_in_session(fake_db, content_hash="newhash")
+    assert res == {"has_new_update": True, "content_hash": "newhash"}
+    assert len(added) == 2  # GstSyncLog + AuditEvent
 
 
 def test_gps_ping_batch_deduplicates_by_client_uuid() -> None:
